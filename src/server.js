@@ -1,20 +1,17 @@
 
-import dotenv from "dotenv";
-dotenv.config();
+import config from "./config/env.js";
 
-import mongoose from "mongoose";
+import connectDB from "./config/db.js";
 import app from "./app.js";
 
 // Get port from environment variables
-const PORT = process.env.PORT || 5000;
+const PORT = config.PORT;
 
 // Connect to MongoDB and start server
 const startServer = async () => {
   try {
     // Connect to MongoDB
-    await mongoose.connect(process.env.MONGODB_URI);
-
-    console.log("MongoDB connected successfully!");
+    await connectDB();
 
     // Start Express server
     app.listen(PORT, () => {

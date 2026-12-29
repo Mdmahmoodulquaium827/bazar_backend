@@ -1,3 +1,4 @@
+
 {
   "name": "bazar_backend",
   "version": "1.0.0",
@@ -7,7 +8,9 @@
   "scripts": {
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
-    "test": "jest"
+    "seed": "node src/scripts/seedProducts.js",
+    "test": "jest",
+    "test:e2e": "cross-env NODE_OPTIONS=--experimental-vm-modules jest tests/e2e --runInBand"
   },
   "dependencies": {
     "cors": "^2.8.6",
@@ -22,6 +25,7 @@
     "rate-limit-redis": "^6.0.2"
   },
   "devDependencies": {
+    "cross-env": "^10.1.0",
     "ioredis-mock": "^9.0.0",
     "jest": "^30.5.2",
     "mongodb-memory-server": "^12.1.0",

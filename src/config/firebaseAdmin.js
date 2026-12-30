@@ -1,40 +1,62 @@
-
-import admin from "firebase-admin";
+import path from "path";
+import { fileURLToPath } from "url";
+import { initializeApp, getApps, getApp, cert } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
 import dotenv from "dotenv";
 
-dotenv.config();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const initializeFirebase = () => {
+dotenv.config({ path: path.resolve(__dirname, "../../.env") });
+
+export const initializeFirebase = () => {
   try {
-    // Check if Firebase is already initialized
-    if (admin.apps.length > 0) {
-      return admin.app();
+    if (getApps().length > 0) {
+      return getApp();
     }
 
-    // Check Firebase credentials
-    if (!process.env.FIREBASE_SERVICE_ACCOUNT) {
-      throw new Error(
-        "FIREBASE_SERVICE_ACCOUNT is not defined in .env"
-      );
+    if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+      const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+      const app = initializeApp({
+        credential: cert(serviceAccount),
+      });
+      console.log("Firebase Admin initialized via service account JSON!");
+      return app;
     }
 
-    // Initialize Firebase Admin
-    const serviceAccount = JSON.parse(
-      process.env.FIREBASE_SERVICE_ACCOUNT
+    if (
+      process.env.FIREBASE_PROJECT_ID &&
+      process.env.FIREBASE_CLIENT_EMAIL &&
+      process.env.FIREBASE_PRIVATE_KEY
+    ) {
+      const app = initializeApp({
+        credential: cert({
+          projectId: process.env.FIREBASE_PROJECT_ID,
+          clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+          privateKey: process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g, "\n"),
+        }),
+      });
+      console.log("Firebase Admin initialized via environment credentials!");
+      return app;
+    }
+
+    // Fallback: projectId alone lets Firebase Admin verify ID tokens via Google public keys
+    const projectId = process.env.FIREBASE_PROJECT_ID || "bazar-d7fc3";
+    const app = initializeApp({ projectId });
+    console.log(
+      `Firebase Admin initialized for token verification (${projectId})`
     );
-
-    admin.initializeApp({
-      credential: admin.credential.cert(serviceAccount),
-    });
-
-    console.log("Firebase Admin initialized successfully!");
-
-    return admin.app();
-
+    return app;
   } catch (error) {
     console.error("Firebase initialization failed:", error.message);
     throw error;
   }
+};
+
+export const adminAuth = {
+  verifyIdToken: async (token) => {
+    const app = initializeFirebase();
+    return getAuth(app).verifyIdToken(token);
+  },
 };
 
 export default initializeFirebase;

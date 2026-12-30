@@ -1,16 +1,30 @@
-
 import { Product } from "../models/Product.model.js";
 import { ApiError } from "../utils/ApiError.js";
 import { invalidateByPrefix } from "../utils/cache.util.js";
+
+const CATEGORY_GROUPS = {
+  fashion: [
+    "mens-shirts",
+    "womens-dresses",
+    "tops",
+    "mens-shoes",
+    "womens-shoes",
+    "womens-bags",
+    "mens-watches",
+    "womens-watches",
+  ],
+};
 
 // Clear product-related Redis cache
 const clearProductCache = async () => {
   await Promise.all([
     invalidateByPrefix("bazar:products:list:"),
     invalidateByPrefix("bazar:products:item:"),
-    invalidateByPrefix("bazar:categories:all")
+    invalidateByPrefix("bazar:categories:all"),
   ]);
 };
+
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // 1. Get all products with filtering, search and pagination
 export const getAllProducts = async (query = {}) => {
@@ -19,25 +33,37 @@ export const getAllProducts = async (query = {}) => {
     limit = 16,
     search = "",
     category,
-    featured
+    featured,
   } = query;
 
   // Create MongoDB filter
   const filter = {};
 
-  // Filter by category
-  if (category) {
-    filter.category = category;
+  // Filter by category (supports "fashion" group)
+  if (category && category !== "all") {
+    const normalized = String(category).toLowerCase();
+    if (CATEGORY_GROUPS[normalized]) {
+      filter.category = { $in: CATEGORY_GROUPS[normalized] };
+    } else {
+      filter.category = normalized;
+    }
   }
 
   // Filter featured products
-  if (featured !== undefined) {
-    filter.isFeatured = featured;
+  if (featured !== undefined && featured !== "") {
+    filter.isFeatured = featured === true || featured === "true";
   }
 
-  // Search by title, description and brand
-  if (search.trim()) {
-    filter.$text = { $search: search.trim() };
+  // Case-insensitive substring search across title, description, brand, category
+  const trimmedSearch = String(search || "").trim();
+  if (trimmedSearch) {
+    const rx = new RegExp(escapeRegex(trimmedSearch), "i");
+    filter.$or = [
+      { title: rx },
+      { description: rx },
+      { brand: rx },
+      { category: rx },
+    ];
   }
 
   // Pagination
@@ -52,7 +78,7 @@ export const getAllProducts = async (query = {}) => {
       .skip(skip)
       .limit(perPage),
 
-    Product.countDocuments(filter)
+    Product.countDocuments(filter),
   ]);
 
   return {
@@ -61,8 +87,8 @@ export const getAllProducts = async (query = {}) => {
       currentPage,
       perPage,
       totalProducts,
-      totalPages: Math.ceil(totalProducts / perPage)
-    }
+      totalPages: Math.max(1, Math.ceil(totalProducts / perPage)),
+    },
   };
 };
 
@@ -88,14 +114,10 @@ export const createProduct = async (productData) => {
 
 // 4. Update an existing product
 export const updateProduct = async (id, updateData) => {
-  const product = await Product.findByIdAndUpdate(
-    id,
-    updateData,
-    {
-      new: true,
-      runValidators: true
-    }
-  );
+  const product = await Product.findByIdAndUpdate(id, updateData, {
+    new: true,
+    runValidators: true,
+  });
 
   if (!product) {
     throw new ApiError(404, "Product not found");

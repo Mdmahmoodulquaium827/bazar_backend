@@ -1,6 +1,15 @@
-
 import { User } from "../models/User.model.js";
 import { ApiError } from "../utils/ApiError.js";
+
+const getAdminEmailSet = () => {
+  const raw = process.env.ADMIN_EMAILS || "";
+  return new Set(
+    raw
+      .split(",")
+      .map((email) => email.trim().toLowerCase())
+      .filter(Boolean)
+  );
+};
 
 // 1. Synchronize Firebase user with MongoDB
 export const syncUser = async (firebaseUser) => {
@@ -10,24 +19,39 @@ export const syncUser = async (firebaseUser) => {
     throw new ApiError(400, "Invalid Firebase user information");
   }
 
+  const normalizedEmail = email.toLowerCase();
+  const isEnvAdmin = getAdminEmailSet().has(normalizedEmail);
+
   let user = await User.findOne({ firebaseUid: uid });
 
   if (!user) {
     user = await User.create({
       firebaseUid: uid,
-      name: name || "Shopper",
-      email: email.toLowerCase(),
-      role: "customer"
+      name: name || normalizedEmail.split("@")[0] || "Shopper",
+      email: normalizedEmail,
+      role: isEnvAdmin ? "admin" : "customer",
     });
   } else {
-    // Update basic information from Firebase
-    user.email = email.toLowerCase();
+    let changed = false;
 
-    if (name) {
-      user.name = name;
+    if (user.email !== normalizedEmail) {
+      user.email = normalizedEmail;
+      changed = true;
     }
 
-    await user.save();
+    if (name && (!user.name || user.name === "Shopper")) {
+      user.name = name;
+      changed = true;
+    }
+
+    if (isEnvAdmin && user.role !== "admin") {
+      user.role = "admin";
+      changed = true;
+    }
+
+    if (changed) {
+      await user.save();
+    }
   }
 
   return user;
@@ -44,15 +68,23 @@ export const getUserProfile = async (userId) => {
   return user;
 };
 
-// 3. Update customer profile
+// 3. Update customer profile and/or preferences in one call
 export const updateUserProfile = async (userId, updateData) => {
   const allowedFields = ["name", "phone", "address"];
-
   const filteredData = {};
 
   for (const field of allowedFields) {
     if (updateData[field] !== undefined) {
       filteredData[field] = updateData[field];
+    }
+  }
+
+  if (updateData.prefs && typeof updateData.prefs === "object") {
+    const allowedPrefs = ["newsletter", "notifications", "darkMode"];
+    for (const key of allowedPrefs) {
+      if (updateData.prefs[key] !== undefined) {
+        filteredData[`prefs.${key}`] = updateData.prefs[key];
+      }
     }
   }
 
@@ -65,7 +97,7 @@ export const updateUserProfile = async (userId, updateData) => {
     { $set: filteredData },
     {
       new: true,
-      runValidators: true
+      runValidators: true,
     }
   );
 
@@ -78,18 +110,5 @@ export const updateUserProfile = async (userId, updateData) => {
 
 // 4. Update customer preferences
 export const updateUserPreferences = async (userId, prefs) => {
-  const user = await User.findByIdAndUpdate(
-    userId,
-    { $set: { prefs } },
-    {
-      new: true,
-      runValidators: true
-    }
-  );
-
-  if (!user) {
-    throw new ApiError(404, "User not found");
-  }
-
-  return user;
+  return updateUserProfile(userId, { prefs });
 };

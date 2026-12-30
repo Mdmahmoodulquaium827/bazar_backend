@@ -1,15 +1,16 @@
 
 import mongoose from "mongoose";
+import config from "./env.js";
 
 const connectDB = async () => {
   try {
     // Check MongoDB connection URL
-    if (!process.env.MONGODB_URI) {
+    if (!config.MONGODB_URI) {
       throw new Error("MONGODB_URI is not defined in .env file");
     }
 
     // Connect to MongoDB
-    await mongoose.connect(process.env.MONGODB_URI);
+    await mongoose.connect(config.MONGODB_URI);
 
     console.log("MongoDB connected successfully!");
 

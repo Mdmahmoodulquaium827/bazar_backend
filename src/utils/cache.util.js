@@ -1,4 +1,3 @@
-
 import { redis } from "../config/redis.js";
 
 // Generate product list cache key
@@ -6,11 +5,12 @@ export const productListCacheKey = (req) => {
   const {
     category = "all",
     search = "",
+    featured = "",
     page = 1,
-    limit = 16
+    limit = 16,
   } = req.query;
 
-  return `bazar:products:list:${category}:${search}:${page}:${limit}`;
+  return `bazar:products:list:${category}:${search}:${featured}:${page}:${limit}`;
 };
 
 // Generate single product cache key
@@ -20,6 +20,10 @@ export const productItemCacheKey = (req) => {
 
 // Invalidate Redis cache using SCAN and DEL
 export const invalidateByPrefix = async (prefix) => {
+  if (redis.status !== "ready") {
+    return;
+  }
+
   try {
     let cursor = "0";
 
@@ -37,13 +41,8 @@ export const invalidateByPrefix = async (prefix) => {
       if (keys.length > 0) {
         await redis.del(...keys);
       }
-
     } while (cursor !== "0");
-
   } catch (error) {
-    console.warn(
-      "[Redis] Cache invalidation failed:",
-      error.message
-    );
+    console.warn("[Redis] Cache invalidation failed:", error.message);
   }
 };

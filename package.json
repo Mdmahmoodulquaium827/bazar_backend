@@ -9,6 +9,7 @@
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
     "seed": "node src/scripts/seedProducts.js",
+    "make-admin": "node src/scripts/setAdmin.js",
     "test": "jest",
     "test:e2e": "cross-env NODE_OPTIONS=--experimental-vm-modules jest tests/e2e --runInBand"
   },

@@ -1,17 +1,15 @@
-
 import { Cart } from "../models/Cart.model.js";
 import { Product } from "../models/Product.model.js";
 import { ApiError } from "../utils/ApiError.js";
 
 // 1. Get user's cart
 export const getCart = async (userId) => {
-  let cart = await Cart.findOne({ userId })
-    .populate("items.productId");
+  let cart = await Cart.findOne({ userId }).populate("items.productId");
 
   if (!cart) {
     cart = await Cart.create({
       userId,
-      items: []
+      items: [],
     });
   }
 
@@ -25,33 +23,28 @@ export const addToCart = async (
   quantity = 1,
   size = "Small"
 ) => {
-  // Check whether product exists
   const product = await Product.findById(productId);
 
   if (!product) {
     throw new ApiError(404, "Product not found");
   }
 
-  // Check available stock
   if (product.stock < quantity) {
     throw new ApiError(400, "Insufficient product stock");
   }
 
-  // Find user's cart or create one
   let cart = await Cart.findOne({ userId });
 
   if (!cart) {
     cart = await Cart.create({
       userId,
-      items: []
+      items: [],
     });
   }
 
-  // Check whether same product and size already exist
   const existingItem = cart.items.find(
     (item) =>
-      item.productId.toString() === productId &&
-      item.size === size
+      item.productId.toString() === productId.toString() && item.size === size
   );
 
   if (existingItem) {
@@ -66,7 +59,7 @@ export const addToCart = async (
     cart.items.push({
       productId,
       quantity,
-      size
+      size,
     });
   }
 
@@ -75,12 +68,12 @@ export const addToCart = async (
   return await cart.populate("items.productId");
 };
 
-// 3. Update cart item quantity
+// 3. Update cart item quantity (matches either cart item _id or productId)
 export const updateCartQuantity = async (
   userId,
-  productId,
+  itemOrProductId,
   quantity,
-  size = "Small"
+  size
 ) => {
   const cart = await Cart.findOne({ userId });
 
@@ -88,17 +81,20 @@ export const updateCartQuantity = async (
     throw new ApiError(404, "Cart not found");
   }
 
-  const item = cart.items.find(
-    (item) =>
-      item.productId.toString() === productId &&
-      item.size === size
-  );
+  const idStr = itemOrProductId.toString();
+  const item = cart.items.find((entry) => {
+    if (entry._id && entry._id.toString() === idStr) return true;
+    if (entry.productId.toString() === idStr) {
+      return size ? entry.size === size : true;
+    }
+    return false;
+  });
 
   if (!item) {
     throw new ApiError(404, "Cart item not found");
   }
 
-  const product = await Product.findById(productId);
+  const product = await Product.findById(item.productId);
 
   if (!product) {
     throw new ApiError(404, "Product not found");
@@ -115,23 +111,22 @@ export const updateCartQuantity = async (
   return await cart.populate("items.productId");
 };
 
-// 4. Remove product from cart
-export const removeFromCart = async (
-  userId,
-  productId,
-  size = "Small"
-) => {
+// 4. Remove product from cart (matches either cart item _id or productId)
+export const removeFromCart = async (userId, itemOrProductId, size) => {
   const cart = await Cart.findOne({ userId });
 
   if (!cart) {
     throw new ApiError(404, "Cart not found");
   }
 
-  const itemIndex = cart.items.findIndex(
-    (item) =>
-      item.productId.toString() === productId &&
-      item.size === size
-  );
+  const idStr = itemOrProductId.toString();
+  const itemIndex = cart.items.findIndex((entry) => {
+    if (entry._id && entry._id.toString() === idStr) return true;
+    if (entry.productId.toString() === idStr) {
+      return size ? entry.size === size : true;
+    }
+    return false;
+  });
 
   if (itemIndex === -1) {
     throw new ApiError(404, "Cart item not found");
@@ -149,7 +144,7 @@ export const clearCart = async (userId) => {
   const cart = await Cart.findOne({ userId });
 
   if (!cart) {
-    throw new ApiError(404, "Cart not found");
+    return { userId, items: [] };
   }
 
   cart.items = [];

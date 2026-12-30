@@ -1,8 +1,12 @@
-
 import { redis } from "../config/redis.js";
 
 export const cache = (keyGenerator, ttl = 300) => {
   return async (req, res, next) => {
+    if (redis.status !== "ready") {
+      res.set("X-Cache", "BYPASS");
+      return next();
+    }
+
     try {
       const key = keyGenerator(req);
 
@@ -19,7 +23,11 @@ export const cache = (keyGenerator, ttl = 300) => {
 
       // Override res.json to cache successful responses
       res.json = (data) => {
-        if (res.statusCode >= 200 && res.statusCode < 300) {
+        if (
+          redis.status === "ready" &&
+          res.statusCode >= 200 &&
+          res.statusCode < 300
+        ) {
           redis.setex(key, ttl, JSON.stringify(data)).catch((err) => {
             console.warn("[Redis] Cache save failed:", err.message);
           });

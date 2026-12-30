@@ -1,9 +1,13 @@
 
+import path from "path";
+import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import Joi from "joi";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 // Load environment variables
-dotenv.config();
+dotenv.config({ path: path.resolve(__dirname, "../../.env") });
 
 // Define environment variable rules
 const envSchema = Joi.object({

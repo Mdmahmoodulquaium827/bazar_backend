@@ -6,11 +6,12 @@ export const productListCacheKey = (req) => {
     category = "all",
     search = "",
     featured = "",
+    published = "",
     page = 1,
     limit = 16,
   } = req.query;
 
-  return `bazar:products:list:${category}:${search}:${featured}:${page}:${limit}`;
+  return `bazar:products:list:${category}:${search}:${featured}:${published}:${page}:${limit}`;
 };
 
 // Generate single product cache key

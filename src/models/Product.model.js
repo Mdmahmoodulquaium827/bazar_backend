@@ -71,6 +71,17 @@ const productSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
       index: true
+    },
+
+    isPublished: {
+      type: Boolean,
+      default: false,
+      index: true
+    },
+
+    publishedAt: {
+      type: Date,
+      default: null
     }
   },
   {

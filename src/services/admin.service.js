@@ -6,14 +6,26 @@ import { ContactMessage } from "../models/ContactMessage.model.js";
 import { AuditLog } from "../models/AuditLog.model.js";
 import { ApiError } from "../utils/ApiError.js";
 import { invalidateByPrefix } from "../utils/cache.util.js";
+import {
+  ROLES,
+  ROLE_LABELS,
+  buildUserVisibilityFilter,
+  canAccessAdminPanel,
+  canManageUserRole,
+  canViewUserProfile,
+  getPermissionsForUser,
+  normalizeRole,
+  resolveUserRole,
+} from "../policies/abac.policy.js";
 
-const escapeRegex = (str) => String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const escapeRegex = (str) =>
+  String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const logAudit = async (actor, action, targetType, targetId, details = "") => {
   try {
     await AuditLog.create({
       actorId: actor?._id || undefined,
-      actorName: actor?.name || "Admin",
+      actorName: actor?.name || "System",
       actorEmail: actor?.email || "",
       action,
       targetType,
@@ -132,7 +144,6 @@ export const getOverviewStats = async () => {
     billableOrders > 0 ? Number((totalRevenue / billableOrders).toFixed(2)) : 0;
   const revenueToday = Number((todayRevenueAgg[0]?.total || 0).toFixed(2));
 
-  // Fill 7-day series
   const dailyMap = new Map(dailyAgg.map((d) => [d._id, d]));
   const revenueSeries = [];
   for (let i = 6; i >= 0; i--) {
@@ -262,7 +273,6 @@ export const createAdminOrder = async (actor, payload) => {
     );
 
     if (!product) {
-      // Roll back already decremented items if any fail
       for (const prev of orderItems) {
         await Product.findByIdAndUpdate(prev.productId, {
           $inc: { stock: prev.quantity },
@@ -321,7 +331,6 @@ export const updateOrderStatus = async (actor, id, nextStatus) => {
     return await order.populate("userId", "name email phone");
   }
 
-  // Restore product stock when transitioning to cancelled
   if (nextStatus === "cancelled" && previousStatus !== "cancelled") {
     await Promise.all(
       order.items.map((item) =>
@@ -350,20 +359,36 @@ export const updateOrderStatus = async (actor, id, nextStatus) => {
   return await order.populate("userId", "name email phone");
 };
 
-// 6. Get customers with order stats
-export const getAdminCustomers = async (query = {}) => {
+/**
+ * Shared ABAC-filtered user listing helper.
+ */
+async function listVisibleUsers(actor, query = {}, { includeSelf = false } = {}) {
   const { page = 1, limit = 20, search = "", role } = query;
-  const filter = {};
+
+  const clauses = [];
+  const visibilityFilter = buildUserVisibilityFilter(actor, { includeSelf });
+  if (Object.keys(visibilityFilter).length > 0) {
+    clauses.push(visibilityFilter);
+  }
 
   if (role && role !== "all") {
-    filter.role = role;
+    const normalizedFilterRole = normalizeRole(role);
+    const dbRoles =
+      normalizedFilterRole === ROLES.SUB_ADMIN
+        ? [ROLES.SUB_ADMIN, "admin"]
+        : normalizedFilterRole === ROLES.SUPER_ADMIN
+          ? [ROLES.SUPER_ADMIN, "superadmin"]
+          : [normalizedFilterRole];
+    clauses.push({ role: { $in: dbRoles } });
   }
 
   const trimmed = String(search || "").trim();
   if (trimmed) {
     const rx = new RegExp(escapeRegex(trimmed), "i");
-    filter.$or = [{ name: rx }, { email: rx }, { phone: rx }];
+    clauses.push({ $or: [{ name: rx }, { email: rx }, { phone: rx }] });
   }
+
+  const filter = clauses.length > 0 ? { $and: clauses } : {};
 
   const currentPage = Math.max(1, Number(page));
   const perPage = Math.min(100, Math.max(1, Number(limit)));
@@ -389,10 +414,11 @@ export const getAdminCustomers = async (query = {}) => {
 
   const statsMap = new Map(orderStats.map((s) => [String(s._id), s]));
 
-  const customers = users.map((u) => {
+  const items = users.map((u) => {
     const stat = statsMap.get(String(u._id));
     return {
       ...u,
+      role: normalizeRole(u.role),
       orderCount: stat?.orderCount || 0,
       totalSpent: Number((stat?.totalSpent || 0).toFixed(2)),
       lastOrderAt: stat?.lastOrderAt || null,
@@ -400,44 +426,235 @@ export const getAdminCustomers = async (query = {}) => {
   });
 
   return {
-    customers,
+    items,
     pagination: {
       currentPage,
       perPage,
+      totalItems: totalUsers,
       totalCustomers: totalUsers,
       totalPages: Math.max(1, Math.ceil(totalUsers / perPage)),
     },
   };
+}
+
+// 6. Get customers visible to actor (ABAC enforced, excludes peers/higher/self)
+export const getAdminCustomers = async (actor, query = {}) => {
+  const result = await listVisibleUsers(actor, query, { includeSelf: false });
+  return {
+    customers: result.items,
+    pagination: result.pagination,
+  };
 };
 
-// 7. Update user role
-export const updateUserRole = async (actor, id, role) => {
-  if (!["customer", "admin"].includes(role)) {
-    throw new ApiError(400, "Invalid role. Must be 'customer' or 'admin'");
+// 6b. Get staff directory visible to actor (includes self as read-only + strictly lower ranks)
+export const getAdminStaff = async (actor, query = {}) => {
+  const result = await listVisibleUsers(actor, query, { includeSelf: true });
+  return {
+    staff: result.items,
+    pagination: result.pagination,
+  };
+};
+
+// 6c. Get single user profile (ABAC isolated — returns 403 for peers/higher ranks)
+export const getAdminUserById = async (actor, id) => {
+  const target = await User.findById(id).lean();
+  if (!target) {
+    throw new ApiError(404, "User not found");
   }
 
-  const user = await User.findById(id);
+  if (!canViewUserProfile(actor, target)) {
+    throw new ApiError(403, "Access denied to view this profile");
+  }
+
+  const [orderStat] = await Order.aggregate([
+    { $match: { userId: target._id, status: { $ne: "cancelled" } } },
+    {
+      $group: {
+        _id: "$userId",
+        orderCount: { $sum: 1 },
+        totalSpent: { $sum: "$totalAmount" },
+        lastOrderAt: { $max: "$createdAt" },
+      },
+    },
+  ]);
+
+  return {
+    ...target,
+    role: normalizeRole(target.role),
+    orderCount: orderStat?.orderCount || 0,
+    totalSpent: Number((orderStat?.totalSpent || 0).toFixed(2)),
+    lastOrderAt: orderStat?.lastOrderAt || null,
+  };
+};
+
+// 7. Update user role / position (ABAC enforced)
+export const updateUserRole = async (actor, id, nextRoleRaw) => {
+  const target = await User.findById(id);
+  if (!target) {
+    throw new ApiError(404, "User not found");
+  }
+
+  const check = canManageUserRole(actor, target, nextRoleRaw);
+  if (!check.allowed) {
+    throw new ApiError(403, check.reason);
+  }
+
+  const previousRole = normalizeRole(target.role);
+  const nextRole = check.normalizedNextRole;
+
+  target.role = nextRole;
+  if (nextRole === ROLES.CUSTOMER) {
+    target.sadminAccessStatus = "none";
+    target.sadminApprovedBy = null;
+  } else {
+    target.sadminAccessStatus = "approved";
+    target.sadminApprovedBy = actor._id;
+  }
+  await target.save();
+
+  const actorRoleLabel = ROLE_LABELS[resolveUserRole(actor)];
+  await logAudit(
+    actor,
+    nextRole === ROLES.CUSTOMER ? "user.position_removed" : "user.role_updated",
+    "user",
+    target._id,
+    `${target.email}: ${previousRole} → ${nextRole} (by ${actorRoleLabel})`
+  );
+
+  const obj = target.toObject();
+  return {
+    ...obj,
+    role: nextRole,
+  };
+};
+
+// 7b. Access request approval workflow
+export const requestPanelAccess = async (userId) => {
+  const user = await User.findById(userId);
   if (!user) {
     throw new ApiError(404, "User not found");
   }
 
-  if (String(user._id) === String(actor._id) && role !== "admin") {
-    throw new ApiError(400, "You cannot remove your own admin access");
+  if (canAccessAdminPanel(user)) {
+    const obj = user.toObject();
+    const role = resolveUserRole(obj);
+    return {
+      ...obj,
+      role,
+      permissions: getPermissionsForUser({ ...obj, role }),
+    };
   }
 
-  const previousRole = user.role;
-  user.role = role;
-  await user.save();
+  if (user.sadminAccessStatus !== "pending") {
+    user.sadminAccessStatus = "pending";
+    user.sadminRequestedAt = new Date();
+    await user.save();
 
+    await logAudit(
+      user,
+      "user.access_requested",
+      "user",
+      user._id,
+      `${user.email} requested access to Bazar Sadmin`
+    );
+  }
+
+  const obj = user.toObject();
+  const role = resolveUserRole(obj);
+  return {
+    ...obj,
+    role,
+    permissions: getPermissionsForUser({ ...obj, role }),
+  };
+};
+
+export const getPendingAccessRequests = async (actor) => {
+  const visibility = buildUserVisibilityFilter(actor, { includeSelf: false });
+  const filter =
+    Object.keys(visibility).length > 0
+      ? { $and: [{ sadminAccessStatus: "pending" }, visibility] }
+      : { sadminAccessStatus: "pending" };
+
+  const requests = await User.find(filter)
+    .sort({ sadminRequestedAt: -1, createdAt: -1 })
+    .lean();
+
+  return requests.map((u) => ({
+    ...u,
+    role: resolveUserRole(u),
+  }));
+};
+
+export const approveAccessRequest = async (actor, targetId, roleRaw) => {
+  const target = await User.findById(targetId);
+  if (!target) {
+    throw new ApiError(404, "User not found");
+  }
+
+  const check = canManageUserRole(actor, target, roleRaw);
+  if (!check.allowed) {
+    throw new ApiError(403, check.reason);
+  }
+
+  if (check.normalizedNextRole === ROLES.CUSTOMER) {
+    throw new ApiError(
+      400,
+      "Please select a staff or admin position to approve"
+    );
+  }
+
+  const nextRole = check.normalizedNextRole;
+  target.role = nextRole;
+  target.sadminAccessStatus = "approved";
+  target.sadminApprovedBy = actor._id;
+  await target.save();
+
+  const actorRoleLabel = ROLE_LABELS[resolveUserRole(actor)];
   await logAudit(
     actor,
-    "user.role_updated",
+    "user.access_approved",
     "user",
-    user._id,
-    `${user.email}: ${previousRole} → ${role}`
+    target._id,
+    `${target.email} approved as ${ROLE_LABELS[nextRole]} (by ${actorRoleLabel})`
   );
 
-  return user;
+  const obj = target.toObject();
+  return {
+    ...obj,
+    role: nextRole,
+  };
+};
+
+export const rejectAccessRequest = async (actor, targetId) => {
+  const target = await User.findById(targetId);
+  if (!target) {
+    throw new ApiError(404, "User not found");
+  }
+
+  const check = canManageUserRole(actor, target, ROLES.CUSTOMER);
+  if (!check.allowed) {
+    throw new ApiError(403, check.reason);
+  }
+
+  target.role = ROLES.CUSTOMER;
+  target.sadminAccessStatus = "rejected";
+  target.sadminApprovedBy = null;
+  await target.save();
+
+  const actorRoleLabel = ROLE_LABELS[resolveUserRole(actor)];
+  await logAudit(
+    actor,
+    "user.access_rejected",
+    "user",
+    target._id,
+    `${target.email} access request declined (by ${actorRoleLabel})`
+  );
+
+  const obj = target.toObject();
+  return {
+    ...obj,
+    role: ROLES.CUSTOMER,
+  };
 };
 
 // 8. Contact messages management
@@ -506,7 +723,7 @@ export const updateMessageStatus = async (actor, id, status) => {
   return msg;
 };
 
-// 9. Analytics
+// 9. Analytics (Super Admin & Sub Admin only)
 export const getAnalytics = async () => {
   const fourteenDaysAgo = new Date();
   fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 13);
@@ -612,16 +829,27 @@ export const getAnalytics = async () => {
   };
 };
 
-// 10. Audit logs
-export const getAuditLogs = async (query = {}) => {
+// 10. Audit logs (sub_admin cannot see super_admin's actions)
+export const getAuditLogs = async (actor, query = {}) => {
   const { page = 1, limit = 25 } = query;
   const currentPage = Math.max(1, Number(page));
   const perPage = Math.min(100, Math.max(1, Number(limit)));
   const skip = (currentPage - 1) * perPage;
 
+  const filter = {};
+  if (normalizeRole(actor?.role) !== ROLES.SUPER_ADMIN) {
+    const superAdmins = await User.find({
+      role: { $in: [ROLES.SUPER_ADMIN, "superadmin"] },
+    }).select("_id");
+    const superIds = superAdmins.map((u) => u._id);
+    if (superIds.length > 0) {
+      filter.actorId = { $nin: superIds };
+    }
+  }
+
   const [logs, totalLogs] = await Promise.all([
-    AuditLog.find({}).sort({ createdAt: -1 }).skip(skip).limit(perPage),
-    AuditLog.countDocuments(),
+    AuditLog.find(filter).sort({ createdAt: -1 }).skip(skip).limit(perPage),
+    AuditLog.countDocuments(filter),
   ]);
 
   return {
@@ -635,10 +863,10 @@ export const getAuditLogs = async (query = {}) => {
   };
 };
 
-// 11. First-admin bootstrap
+// 11. First-admin bootstrap (creates initial super_admin)
 export const getBootstrapStatus = async () => {
   const adminCount = await User.countDocuments({
-    role: { $in: ["admin", "superadmin"] },
+    role: { $in: [ROLES.SUPER_ADMIN, "superadmin"] },
   });
   return { hasAdmin: adminCount > 0, adminCount };
 };
@@ -648,13 +876,13 @@ export const bootstrapFirstAdmin = async (userId) => {
   if (hasAdmin) {
     throw new ApiError(
       403,
-      "An admin account already exists. Ask an existing admin to promote you."
+      "A Super Admin account already exists. Ask the Super Admin to assign your role."
     );
   }
 
   const user = await User.findByIdAndUpdate(
     userId,
-    { role: "admin" },
+    { role: ROLES.SUPER_ADMIN },
     { new: true }
   );
 
@@ -667,8 +895,13 @@ export const bootstrapFirstAdmin = async (userId) => {
     "admin.bootstrapped",
     "user",
     user._id,
-    `Initial admin setup completed for ${user.email}`
+    `Initial Super Admin setup completed for ${user.email}`
   );
 
-  return user;
+  const obj = user.toObject();
+  return {
+    ...obj,
+    role: ROLES.SUPER_ADMIN,
+    permissions: getPermissionsForUser({ ...obj, role: ROLES.SUPER_ADMIN }),
+  };
 };

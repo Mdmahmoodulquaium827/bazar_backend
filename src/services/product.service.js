@@ -26,6 +26,33 @@ const clearProductCache = async () => {
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// Validate all 9 required product details before publishing to storefront
+export const getMissingPublishFields = (product = {}) => {
+  const missing = [];
+  if (!String(product.title || "").trim()) missing.push("Product Title");
+  if (!String(product.slug || "").trim()) missing.push("Slug");
+  if (!String(product.category || "").trim()) missing.push("Category");
+  if (!String(product.brand || "").trim()) missing.push("Brand");
+
+  const price = Number(product.price);
+  if (!Number.isFinite(price) || price <= 0) missing.push("Price (> 0)");
+
+  const stock = Number(product.stock);
+  if (!Number.isInteger(stock) || stock <= 0) missing.push("Stock (> 0)");
+
+  const rating = Number(product.rating);
+  if (!Number.isFinite(rating) || rating <= 0 || rating > 5) {
+    missing.push("Rating (0.1–5)");
+  }
+
+  if (!String(product.thumbnail || "").trim()) {
+    missing.push("Thumbnail Image URL");
+  }
+  if (!String(product.description || "").trim()) missing.push("Description");
+
+  return missing;
+};
+
 // 1. Get all products with filtering, search and pagination
 export const getAllProducts = async (query = {}) => {
   const {
@@ -34,6 +61,7 @@ export const getAllProducts = async (query = {}) => {
     search = "",
     category,
     featured,
+    published,
   } = query;
 
   // Create MongoDB filter
@@ -54,6 +82,16 @@ export const getAllProducts = async (query = {}) => {
     filter.isFeatured = featured === true || featured === "true";
   }
 
+  // Filter published products
+  const isPublishedFilter = published === true || published === "true";
+  if (published !== undefined && published !== "") {
+    if (isPublishedFilter) {
+      filter.isPublished = true;
+    } else if (published === false || published === "false") {
+      filter.isPublished = { $ne: true };
+    }
+  }
+
   // Case-insensitive substring search across title, description, brand, category
   const trimmedSearch = String(search || "").trim();
   if (trimmedSearch) {
@@ -66,6 +104,13 @@ export const getAllProducts = async (query = {}) => {
     ];
   }
 
+  // Sort newly published products first on storefront listings
+  const isStorefrontQuery =
+    isPublishedFilter || featured === true || featured === "true";
+  const sortOrder = isStorefrontQuery
+    ? { publishedAt: -1, createdAt: -1 }
+    : { createdAt: -1 };
+
   // Pagination
   const currentPage = Number(page);
   const perPage = Number(limit);
@@ -73,11 +118,7 @@ export const getAllProducts = async (query = {}) => {
 
   // Get products and total count
   const [products, totalProducts] = await Promise.all([
-    Product.find(filter)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(perPage),
-
+    Product.find(filter).sort(sortOrder).skip(skip).limit(perPage),
     Product.countDocuments(filter),
   ]);
 
@@ -105,7 +146,19 @@ export const getProductById = async (id) => {
 
 // 3. Create a new product
 export const createProduct = async (productData) => {
-  const product = await Product.create(productData);
+  const data = { ...productData };
+  if (data.isPublished === true) {
+    const missing = getMissingPublishFields(data);
+    if (missing.length > 0) {
+      throw new ApiError(
+        400,
+        `Complete all product details before publishing: ${missing.join(", ")}`
+      );
+    }
+    data.publishedAt = new Date();
+  }
+
+  const product = await Product.create(data);
 
   await clearProductCache();
 
@@ -114,14 +167,30 @@ export const createProduct = async (productData) => {
 
 // 4. Update an existing product
 export const updateProduct = async (id, updateData) => {
-  const product = await Product.findByIdAndUpdate(id, updateData, {
+  const existing = await Product.findById(id);
+  if (!existing) {
+    throw new ApiError(404, "Product not found");
+  }
+
+  const data = { ...updateData };
+  if (data.isPublished === true) {
+    const merged = { ...existing.toObject(), ...data };
+    const missing = getMissingPublishFields(merged);
+    if (missing.length > 0) {
+      throw new ApiError(
+        400,
+        `Complete all product details before publishing: ${missing.join(", ")}`
+      );
+    }
+    data.publishedAt = new Date();
+  } else if (data.isPublished === false) {
+    data.publishedAt = null;
+  }
+
+  const product = await Product.findByIdAndUpdate(id, data, {
     new: true,
     runValidators: true,
   });
-
-  if (!product) {
-    throw new ApiError(404, "Product not found");
-  }
 
   await clearProductCache();
 

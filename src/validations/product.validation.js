@@ -10,6 +10,8 @@ export const listProductsSchema = {
 
     featured: Joi.boolean(),
 
+    published: Joi.boolean(),
+
     page: Joi.number().integer().min(1).default(1),
 
     limit: Joi.number().integer().min(1).max(100).default(16)
@@ -39,7 +41,9 @@ export const createProductSchema = {
 
     images: Joi.array().items(Joi.string().uri()).default([]),
 
-    isFeatured: Joi.boolean().default(false)
+    isFeatured: Joi.boolean().default(false),
+
+    isPublished: Joi.boolean().default(false)
   })
 };
 
@@ -66,7 +70,9 @@ export const updateProductSchema = {
 
     images: Joi.array().items(Joi.string().uri()),
 
-    isFeatured: Joi.boolean()
+    isFeatured: Joi.boolean(),
+
+    isPublished: Joi.boolean()
   }).min(1)
 };
 

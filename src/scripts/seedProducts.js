@@ -53,6 +53,8 @@ const seedProducts = async () => {
         thumbnail: item.thumbnail,
         images: item.images || [],
         isFeatured: item.rating >= 4.5,
+        isPublished: true,
+        publishedAt: new Date(),
       };
     });
 

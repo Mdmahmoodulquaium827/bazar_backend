@@ -1,15 +1,10 @@
 import { User } from "../models/User.model.js";
 import { ApiError } from "../utils/ApiError.js";
-
-const getAdminEmailSet = () => {
-  const raw = process.env.ADMIN_EMAILS || "";
-  return new Set(
-    raw
-      .split(",")
-      .map((email) => email.trim().toLowerCase())
-      .filter(Boolean)
-  );
-};
+import {
+  ROLES,
+  isSuperAdminEmail,
+  resolveUserRole,
+} from "../policies/abac.policy.js";
 
 // 1. Synchronize Firebase user with MongoDB
 export const syncUser = async (firebaseUser) => {
@@ -20,7 +15,7 @@ export const syncUser = async (firebaseUser) => {
   }
 
   const normalizedEmail = email.toLowerCase();
-  const isEnvAdmin = getAdminEmailSet().has(normalizedEmail);
+  const isPermanentSuperAdmin = isSuperAdminEmail(normalizedEmail);
 
   let user = await User.findOne({ firebaseUid: uid });
 
@@ -29,7 +24,8 @@ export const syncUser = async (firebaseUser) => {
       firebaseUid: uid,
       name: name || normalizedEmail.split("@")[0] || "Shopper",
       email: normalizedEmail,
-      role: isEnvAdmin ? "admin" : "customer",
+      role: isPermanentSuperAdmin ? ROLES.SUPER_ADMIN : ROLES.CUSTOMER,
+      sadminAccessStatus: isPermanentSuperAdmin ? "approved" : "none",
     });
   } else {
     let changed = false;
@@ -44,8 +40,12 @@ export const syncUser = async (firebaseUser) => {
       changed = true;
     }
 
-    if (isEnvAdmin && user.role !== "admin") {
-      user.role = "admin";
+    if (
+      isPermanentSuperAdmin &&
+      (user.role !== ROLES.SUPER_ADMIN || user.sadminAccessStatus !== "approved")
+    ) {
+      user.role = ROLES.SUPER_ADMIN;
+      user.sadminAccessStatus = "approved";
       changed = true;
     }
 
@@ -53,6 +53,9 @@ export const syncUser = async (firebaseUser) => {
       await user.save();
     }
   }
+
+  // Always enforce resolved role on the returned object
+  user.role = resolveUserRole(user);
 
   return user;
 };

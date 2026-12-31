@@ -18,7 +18,7 @@ export const bootstrapFirstAdmin = async (req, res, next) => {
     const user = await adminService.bootstrapFirstAdmin(req.user._id);
     res.status(200).json({
       success: true,
-      message: "Admin access granted successfully",
+      message: "Super Admin access granted successfully",
       data: user,
     });
   } catch (error) {
@@ -99,12 +99,39 @@ export const updateOrderStatus = async (req, res, next) => {
 
 export const getCustomers = async (req, res, next) => {
   try {
-    const result = await adminService.getAdminCustomers(req.query);
+    const result = await adminService.getAdminCustomers(req.user, req.query);
     res.status(200).json({
       success: true,
       message: "Customers retrieved successfully",
       data: result.customers,
       pagination: result.pagination,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getStaff = async (req, res, next) => {
+  try {
+    const result = await adminService.getAdminStaff(req.user, req.query);
+    res.status(200).json({
+      success: true,
+      message: "Staff directory retrieved successfully",
+      data: result.staff,
+      pagination: result.pagination,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getUserById = async (req, res, next) => {
+  try {
+    const user = await adminService.getAdminUserById(req.user, req.params.id);
+    res.status(200).json({
+      success: true,
+      message: "User profile retrieved successfully",
+      data: user,
     });
   } catch (error) {
     next(error);
@@ -121,6 +148,65 @@ export const updateUserRole = async (req, res, next) => {
     res.status(200).json({
       success: true,
       message: "User role updated successfully",
+      data: user,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const requestAccess = async (req, res, next) => {
+  try {
+    const user = await adminService.requestPanelAccess(req.user._id);
+    res.status(200).json({
+      success: true,
+      message: "Access request submitted successfully",
+      data: user,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getAccessRequests = async (req, res, next) => {
+  try {
+    const requests = await adminService.getPendingAccessRequests(req.user);
+    res.status(200).json({
+      success: true,
+      message: "Pending access requests retrieved successfully",
+      data: requests,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const approveAccessRequest = async (req, res, next) => {
+  try {
+    const user = await adminService.approveAccessRequest(
+      req.user,
+      req.params.id,
+      req.body.role
+    );
+    res.status(200).json({
+      success: true,
+      message: "Access request approved successfully",
+      data: user,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const rejectAccessRequest = async (req, res, next) => {
+  try {
+    const user = await adminService.rejectAccessRequest(
+      req.user,
+      req.params.id
+    );
+    res.status(200).json({
+      success: true,
+      message: "Access request declined",
       data: user,
     });
   } catch (error) {
@@ -175,7 +261,7 @@ export const getAnalytics = async (req, res, next) => {
 
 export const getAuditLogs = async (req, res, next) => {
   try {
-    const result = await adminService.getAuditLogs(req.query);
+    const result = await adminService.getAuditLogs(req.user, req.query);
     res.status(200).json({
       success: true,
       message: "Audit logs retrieved successfully",
